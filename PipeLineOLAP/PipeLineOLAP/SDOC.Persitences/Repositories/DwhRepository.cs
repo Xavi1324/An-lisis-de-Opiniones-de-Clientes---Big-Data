@@ -78,6 +78,14 @@ namespace SDOC.Persitences.Repositories
                     .Distinct()
                     .ToList();
 
+                
+                const string DefaultCategoryName = "Sin categoría";
+                if (!categoryNames.Contains(DefaultCategoryName))
+                {
+                    categoryNames.Add(DefaultCategoryName);
+                }
+
+                
                 var dimCategories = categoryNames
                     .Select(name => new DimCategory
                     {
@@ -86,8 +94,15 @@ namespace SDOC.Persitences.Repositories
                     .ToList();
 
                 await _context.DimCategories.AddRangeAsync(dimCategories);
-                await _context.SaveChangesAsync(); 
-                var productRows = webReviews
+                await _context.SaveChangesAsync();
+
+                var categoryLookup = await _context.DimCategories
+                    .ToDictionaryAsync(c => c.CategoryName, c => c.CategorySK);
+
+                // Conseguir el SK de "Sin categoría" para usarlo como fallback
+                var defaultCategorySk = categoryLookup[DefaultCategoryName];
+                
+                var productRowsWeb = webReviews
                     .Select(w => new
                     {
                         w.ProductId,
@@ -97,32 +112,56 @@ namespace SDOC.Persitences.Repositories
                         CategoryName = string.IsNullOrWhiteSpace(w.CategoryName)
                                         ? "Sin categoría"
                                         : w.CategoryName!.Trim()
-                    })
-                    .Distinct()
+                    });
+                var productRowsSurvey = surveys
+                    .Select(s => new
+                    {
+                        ProductId = s.IdProducto,
+                        ProductName = $"Producto {s.IdProducto}",
+                        CategoryName = DefaultCategoryName
+                    });
+
+                var productRowsSocial = socialComments
+                    .Select(sc => new
+                    {
+                        ProductId = sc.ProductId,
+                        ProductName = $"Producto {sc.ProductId}",
+                        CategoryName = DefaultCategoryName
+                    });
+
+                var productRows = productRowsWeb
+                    .Concat(productRowsSurvey)
+                    .Concat(productRowsSocial)
+                    .GroupBy(p => p.ProductId)
+                    .Select(g => g.First())
                     .ToList();
 
-                
-                var categoryLookup = await _context.DimCategories
-                    .ToDictionaryAsync(c => c.CategoryName, c => c.CategorySK);
 
-                
+
+
                 var dimProducts = productRows
                     .Select(p =>
                     {
-                        categoryLookup.TryGetValue(p.CategoryName, out var catSk);
+                        // Intentar mapear la categoría por nombre
+                        if (!categoryLookup.TryGetValue(p.CategoryName, out var catSk))
+                        {
+                            
+                            catSk = defaultCategorySk;
+                        }
 
                         return new DimProduct
                         {
                             ProductName = p.ProductName,
-                            CategorySK = catSk  
+                            CategorySK = catSk
                         };
                     })
                     .ToList();
 
+                // Guardar productos
                 await _context.DimProducts.AddRangeAsync(dimProducts);
 
 
-                var clientRows = webReviews
+                var clientRowsWeb = webReviews
                     .Where(w => w.ClientId.HasValue)
                     .Select(w => new
                     {
@@ -132,8 +171,35 @@ namespace SDOC.Persitences.Repositories
                                     : w.ClientName!.Trim(),
                         Last = w.LastName ?? string.Empty,
                         Email = w.Email ?? string.Empty
-                    })
-                    .Distinct()
+                    });
+
+                
+                var clientRowsSurvey = surveys
+                    .Select(s => new
+                    {
+                        Id = s.IdCliente,
+                        Name = $"Cliente {s.IdCliente}",
+                        Last = string.Empty,
+                        Email = string.Empty
+                    });
+
+                
+                var clientRowsSocial = socialComments
+                    .Where(sc => sc.ClientId.HasValue)
+                    .Select(sc => new
+                    {
+                        Id = sc.ClientId!.Value,
+                        Name = $"Cliente {sc.ClientId}",
+                        Last = string.Empty,
+                        Email = string.Empty
+                    });
+
+                
+                var clientRows = clientRowsWeb
+                    .Concat(clientRowsSurvey)
+                    .Concat(clientRowsSocial)
+                    .GroupBy(c => c.Id)
+                    .Select(g => g.First())
                     .ToList();
 
                 var dimClients = clientRows
@@ -151,46 +217,42 @@ namespace SDOC.Persitences.Repositories
 
 
                 var sourcesFromSurvey = surveys
-                    .Select(s => s.Fuente?.Trim())
-                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Select(s => NormalizeSourceName(s.Fuente))
+                    .Where(name => !string.IsNullOrEmpty(name))
                     .Select(name => new DimSource
                     {
                         SourceName = name!,
                         SourceType = "Survey"
                     });
 
-                
+
                 var sourcesFromSocial = socialComments
-                    .Select(s => s.Source?.Trim())
-                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Select(s => NormalizeSourceName(s.Source))
+                    .Where(name => !string.IsNullOrEmpty(name))
                     .Select(name => new DimSource
                     {
                         SourceName = name!,
                         SourceType = "Social"
                     });
 
-                
+
                 var sourcesFromWeb = webReviews
                     .Select(w => new
                     {
-                        Name = string.IsNullOrWhiteSpace(w.FuenteNombre)
-                            ? $"Source {w.FuenteId}"
-                            : w.FuenteNombre!.Trim(),
-                        Type = string.IsNullOrWhiteSpace(w.TipoFuenteDesc)
-                            ? "WebReview"
-                            : w.TipoFuenteDesc!.Trim()
+                        Name = NormalizeSourceName(w.FuenteNombre),
+                        Type = NormalizeSourceType(w.TipoFuenteDesc, "Web")
                     })
-                    .Distinct()
+                    .Where(x => !string.IsNullOrEmpty(x.Name))
                     .Select(x => new DimSource
                     {
-                        SourceName = x.Name,
+                        SourceName = x.Name!,
                         SourceType = x.Type
                     });
 
                 var allSources = sourcesFromSurvey
                     .Concat(sourcesFromSocial)
                     .Concat(sourcesFromWeb)
-                    .GroupBy(s => new { s.SourceName, s.SourceType })
+                    .GroupBy(s => s.SourceName)     
                     .Select(g => g.First())
                     .ToList();
 
@@ -275,19 +337,17 @@ namespace SDOC.Persitences.Repositories
                 var surveys = dimDtos.Surveys;
                 var socialComments = dimDtos.SocialComments;
 
-                // 1) Limpiar tabla de hechos
+                
                 await _context.Opiniones.ExecuteDeleteAsync();
                 await _context.SaveChangesAsync();
 
-                // =====================================================================
-                // 2) LOOKUPS DE DIMENSIONES
-                // =====================================================================
+                
 
                 var timeLookup = await _context.DimTimes
                     .AsNoTracking()
                     .ToDictionaryAsync(t => t.Date.Date, t => t.TimeSK);
 
-                // mismo criterio de nombre de producto que en DimensionsLoader
+
                 var productNameById = webReviews
                     .Select(w => new
                     {
@@ -296,14 +356,24 @@ namespace SDOC.Persitences.Repositories
                             ? $"Producto {w.ProductId}"
                             : w.ProductName!.Trim()
                     })
-                    .Distinct()
-                    .ToDictionary(x => x.ProductId, x => x.ProductName);
+                    .Concat(surveys.Select(s => new
+                    {
+                        ProductId = s.IdProducto,
+                        ProductName = $"Producto {s.IdProducto}"
+                    }))
+                    .Concat(socialComments.Select(sc => new
+                    {
+                        ProductId = sc.ProductId,
+                        ProductName = $"Producto {sc.ProductId}"
+                    }))
+                    .GroupBy(x => x.ProductId)
+                    .ToDictionary(g => g.Key, g => g.First().ProductName);
 
                 var productLookup = await _context.DimProducts
                     .AsNoTracking()
                     .ToDictionaryAsync(p => p.ProductName, p => p.ProductSK);
 
-                // mismo criterio de nombre de cliente que en DimensionsLoader
+
                 var clientNameById = webReviews
                     .Where(w => w.ClientId.HasValue)
                     .Select(w => new
@@ -313,14 +383,26 @@ namespace SDOC.Persitences.Repositories
                             ? $"Cliente {w.ClientId}"
                             : w.ClientName!.Trim()
                     })
-                    .Distinct()
-                    .ToDictionary(x => x.Id, x => x.Name);
+                    .Concat(surveys.Select(s => new
+                    {
+                        Id = s.IdCliente,
+                        Name = $"Cliente {s.IdCliente}"
+                    }))
+                    .Concat(socialComments
+                        .Where(sc => sc.ClientId.HasValue)
+                        .Select(sc => new
+                        {
+                            Id = sc.ClientId!.Value,
+                            Name = $"Cliente {sc.ClientId}"
+                        }))
+                    .GroupBy(x => x.Id)
+                    .ToDictionary(g => g.Key, g => g.First().Name);
 
                 var clientLookup = await _context.DimClients
                     .AsNoTracking()
                     .ToDictionaryAsync(c => c.ClientName, c => c.ClientSK);
 
-                // sources separados por tipo
+                
                 var allSources = await _context.DimSources
                     .AsNoTracking()
                     .ToListAsync();
@@ -341,9 +423,7 @@ namespace SDOC.Persitences.Repositories
                     .AsNoTracking()
                     .ToDictionaryAsync(c => c.ClassCode, c => c.ClassSk);
 
-                // =====================================================================
-                // 3) PROYECCIONES A FACT (SIN for / foreach)
-                // =====================================================================
+                
 
                 // ---------- WEB REVIEWS ----------
                 var factsFromWeb = webReviews
@@ -353,9 +433,11 @@ namespace SDOC.Persitences.Repositories
                         Date = w.Fecha.Date,
                         ProductId = w.ProductId,
                         ClientId = w.ClientId,
-                        SourceName = string.IsNullOrWhiteSpace(w.FuenteNombre)
-                                        ? $"Source {w.FuenteId}"
-                                        : w.FuenteNombre!.Trim(),
+                        SourceName = NormalizeSourceName(
+                            string.IsNullOrWhiteSpace(w.FuenteNombre)
+                                ? "WebReviews"
+                                : w.FuenteNombre
+                        ),
                         ClassCode = w.ClassId switch
                         {
                             1 => "NEU",
@@ -365,7 +447,8 @@ namespace SDOC.Persitences.Repositories
                         }
                     })
                     .Where(x =>
-                           timeLookup.ContainsKey(x.Date)
+                           x.SourceName != null
+                        && timeLookup.ContainsKey(x.Date)
                         && productNameById.ContainsKey(x.ProductId)
                         && x.ClientId.HasValue
                         && clientNameById.ContainsKey(x.ClientId.Value)
@@ -387,7 +470,6 @@ namespace SDOC.Persitences.Repositories
                         };
                     });
 
-                // ---------- SURVEYS ----------
                 var factsFromSurveys = surveys
                     .Select(s => new
                     {
@@ -395,11 +477,12 @@ namespace SDOC.Persitences.Repositories
                         Date = s.Fecha.Date,
                         ProductId = s.IdProducto,
                         ClientId = s.IdCliente,
-                        SourceName = (s.Fuente ?? string.Empty).Trim(),
+                        SourceName = NormalizeSourceName(s.Fuente),
                         ClassCode = BuildClassCode(s.Clasificacion ?? string.Empty)
                     })
                     .Where(x =>
-                           timeLookup.ContainsKey(x.Date)
+                           x.SourceName != null
+                        && timeLookup.ContainsKey(x.Date)
                         && productNameById.ContainsKey(x.ProductId)
                         && clientNameById.ContainsKey(x.ClientId)
                         && sourceSurveyLookup.ContainsKey(x.SourceName)
@@ -428,11 +511,12 @@ namespace SDOC.Persitences.Repositories
                         Date = sc.Date.Date,
                         ProductId = sc.ProductId,
                         ClientId = sc.ClientId,
-                        SourceName = (sc.Source ?? string.Empty).Trim(),
+                        SourceName = NormalizeSourceName(sc.Source),
                         ClassCode = BuildClassCode(sc.ClassCode ?? string.Empty)
                     })
                     .Where(x =>
-                           timeLookup.ContainsKey(x.Date)
+                           x.SourceName != null
+                        && timeLookup.ContainsKey(x.Date)
                         && productNameById.ContainsKey(x.ProductId)
                         && x.ClientId.HasValue
                         && clientNameById.ContainsKey(x.ClientId.Value)
@@ -454,9 +538,7 @@ namespace SDOC.Persitences.Repositories
                         };
                     });
 
-                // =====================================================================
-                // 4) UNIR TODO Y GUARDAR
-                // =====================================================================
+                
 
                 var allFacts = factsFromWeb
                     .Concat(factsFromSurveys)
@@ -514,7 +596,59 @@ namespace SDOC.Persitences.Repositories
 
             return result;
         }
-             
+
+        private static string NormalizeSourceName(string? rawName)
+        {
+            if (string.IsNullOrWhiteSpace(rawName))
+                return "Desconocida";
+
+            var n = rawName.Trim().ToLowerInvariant();
+
+            return n switch
+            {
+                "encuestainterna" or "encuesta interna" or "encuesta" => "EncuestaInterna",
+                "webreviews" or "web reviews" or "web" => "WebReviews",
+                "facebook" => "Facebook",
+                "twitter" => "Twitter",
+                "instagram" => "Instagram",
+                _ => char.ToUpper(n[0]) + n[1..] // capitaliza simple
+            };
+        }
+
+        private static string NormalizeSourceType(string? rawType, string origen)
+        {
+            // origen: "Survey", "Social", "Web"
+            if (string.IsNullOrWhiteSpace(rawType))
+            {
+                return origen switch
+                {
+                    "Survey" => "Survey",
+                    "Social" => "Social",
+                    "Web" => "WebReview",
+                    _ => "Unknown"
+                };
+            }
+
+            var t = rawType.Trim().ToLowerInvariant();
+
+            if (t.Contains("social"))
+                return "Social";
+
+            if (t.Contains("web"))
+                return "WebReview";
+
+            if (t.Contains("encuesta") || t.Contains("survey"))
+                return "Survey";
+
+            return origen switch
+            {
+                "Survey" => "Survey",
+                "Social" => "Social",
+                "Web" => "WebReview",
+                _ => "Unknown"
+            };
+        }
+
         private static string BuildClassCode(string rawText)
         {
             if (string.IsNullOrWhiteSpace(rawText))

@@ -94,7 +94,7 @@ public class OlapOpinionsContext : DbContext
             e.Property(x => x.WeekOfYear).HasColumnName("WeekOfYear");
         });
 
-        // 🔹 Deja FactOpinions como keyless por ahora
+        
         modelBuilder.Entity<FactOpinions>(e =>
         {
             e.ToTable("Fact_Opiniones");

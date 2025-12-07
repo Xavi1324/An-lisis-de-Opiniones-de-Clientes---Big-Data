@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SDOC.WebTest")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d31da470d90629805ce6d8c364c77f5e571035ac")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b172b2dccd48cccb9c1cda76387e98dbf586abdd")]
 [assembly: System.Reflection.AssemblyProductAttribute("SDOC.WebTest")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SDOC.WebTest")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
